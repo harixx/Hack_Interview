@@ -1,5 +1,6 @@
 import os
-from typing import Dict, Any
+import time
+from typing import Dict, Any, Optional
 
 from dotenv import load_dotenv
 from loguru import logger
@@ -28,7 +29,7 @@ except Exception as e:
 
 def transcribe_audio(path_to_file: str = OUTPUT_FILE_NAME) -> str:
     """
-    Transcribe audio with comprehensive error handling and validation.
+    Transcribe audio with comprehensive error handling, validation, and network resilience.
 
     Args:
         path_to_file (str, optional): Path to the audio file. Defaults to OUTPUT_FILE_NAME.
@@ -37,6 +38,11 @@ def transcribe_audio(path_to_file: str = OUTPUT_FILE_NAME) -> str:
         str: The audio transcription.
     """
     logger.debug(f"Starting transcription for: {path_to_file}")
+    
+    # Validate OpenAI client and API key first
+    if client is None:
+        logger.error("OpenAI client not initialized")
+        return get_fallback_question("api_unavailable")
     
     # Validate file exists
     if not os.path.exists(path_to_file):
@@ -54,45 +60,75 @@ def transcribe_audio(path_to_file: str = OUTPUT_FILE_NAME) -> str:
         # This is likely a real audio file, continue with normal processing
         pass
 
-    # Validate API key
+    # Enhanced API validation
     if not os.getenv('OPENAI_API_KEY'):
         logger.error("OpenAI API key not found")
-        return "Please tell me about your technical background and experience."
+        return generate_fallback_answer(transcript, short_answer, position)
+        
+    # Check network connectivity
+    if not validate_network_connectivity():
+        logger.warning("Network connectivity issues detected")
+        return generate_fallback_answer(transcript, short_answer, position)
 
-    # Transcribe real audio file
-    try:
-        with open(path_to_file, "rb") as audio_file:
-            # Check file size (max 25MB for Whisper)
-            file_size = os.path.getsize(path_to_file)
-            if file_size > 25 * 1024 * 1024:
-                logger.error(f"Audio file too large: {file_size} bytes")
-                return "Describe your problem-solving approach and give an example."
-            
-            transcript = client.audio.transcriptions.create(
-                model="whisper-1", 
-                file=audio_file, 
-                response_format="text",
-                language="en"  # Specify language for better accuracy
-            )
-            
-            if not transcript or not transcript.strip():
-                logger.warning("Empty transcription received")
-                return "What technical challenges have you overcome recently?"
+    # Transcribe real audio file with enhanced error handling
+    max_retries = 2
+    for attempt in range(max_retries):
+        try:
+            with open(path_to_file, "rb") as audio_file:
+                # Check file size (max 25MB for Whisper)
+                file_size = os.path.getsize(path_to_file)
+                if file_size > 25 * 1024 * 1024:
+                    logger.error(f"Audio file too large: {file_size} bytes")
+                    return get_fallback_question("file_too_large")
+                    
+                if file_size < 100:  # Very small file
+                    logger.warning(f"Audio file very small: {file_size} bytes")
+                    
+                logger.debug(f"Transcribing file (attempt {attempt + 1}): {file_size} bytes")
                 
-            logger.info(f"Transcription successful: {len(transcript)} characters")
-            return transcript.strip()
+                # Add exponential backoff for retries
+                if attempt > 0:
+                    backoff_time = 2 ** attempt
+                    logger.debug(f"Waiting {backoff_time}s before retry")
+                    time.sleep(backoff_time)
+                
+                transcript = client.audio.transcriptions.create(
+                    model="whisper-1", 
+                    file=audio_file, 
+                    response_format="text",
+                    language="en",  # Specify language for better accuracy
+                    timeout=60.0   # Add timeout for large files
+                )
             
-    except Exception as error:
-        logger.error(f"Transcription failed: {error}")
-        # Return different fallback questions to avoid repetition
-        fallback_questions = [
-            "Tell me about your programming experience and favorite technologies.",
-            "Describe a challenging project you worked on and how you approached it.",
-            "What are your career goals and how do you stay updated with technology?",
-            "How do you handle debugging and troubleshooting in your work?"
-        ]
-        import random
-        return random.choice(fallback_questions)
+                if not transcript or not transcript.strip():
+                    if attempt < max_retries - 1:
+                        logger.warning(f"Empty transcription on attempt {attempt + 1}, retrying...")
+                        continue
+                    else:
+                        logger.warning("Empty transcription received after all retries")
+                        return get_fallback_question("empty_transcription")
+                    
+                logger.info(f"Transcription successful: {len(transcript)} characters")
+                return transcript.strip()
+                
+        except Exception as error:
+            logger.error(f"Transcription failed on attempt {attempt + 1}: {error}")
+            
+            # Check for specific error types
+            error_str = str(error).lower()
+            if "timeout" in error_str or "connection" in error_str:
+                if attempt < max_retries - 1:
+                    logger.info("Network issue detected, retrying...")
+                    continue
+                else:
+                    return get_fallback_question("network_error")
+            elif "rate limit" in error_str or "quota" in error_str:
+                return get_fallback_question("rate_limit")
+            elif attempt == max_retries - 1:
+                return get_fallback_question("api_error")
+    
+    # If we reach here, all retries failed
+    return get_fallback_question("unknown_error")
 
 
 def generate_answer(
@@ -103,7 +139,7 @@ def generate_answer(
     position: str = DEFAULT_POSITION,
 ) -> str:
     """
-    Generate AI answer with validation, fallbacks, and error handling.
+    Generate AI answer with comprehensive validation, fallbacks, and network resilience.
 
     Args:
         transcript (str): The audio transcription.
@@ -115,6 +151,10 @@ def generate_answer(
     Returns:
         str: The generated answer.
     """
+    # Pre-flight checks
+    if client is None:
+        logger.error("OpenAI client not available for answer generation")
+        return generate_fallback_answer(transcript, short_answer, position)
     # Input validation
     if not transcript or not transcript.strip():
         logger.warning("Empty transcript provided")
@@ -145,16 +185,23 @@ Provide a {answer_type} answer that:
 {SHORT_INSTRUCTION if short_answer else LONG_INSTRUCTION}
 """
 
-    # Generate answer with retries
+    # Generate answer with retries and exponential backoff
     max_retries = 3
     for attempt in range(max_retries):
         try:
             logger.debug(f"Generating {'short' if short_answer else 'full'} answer (attempt {attempt + 1})")
             
+            # Add exponential backoff for retries
+            if attempt > 0:
+                backoff_time = (2 ** attempt) + (0.1 * attempt)  # Exponential backoff
+                logger.debug(f"Waiting {backoff_time:.1f}s before retry")
+                time.sleep(backoff_time)
+            
             response = client.chat.completions.create(
                 model=model,
                 temperature=temperature,
                 max_tokens=100 if short_answer else 200,
+                timeout=30.0,  # Add timeout for network issues
                 messages=[
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": transcript}
@@ -170,8 +217,23 @@ Provide a {answer_type} answer that:
                 
         except Exception as error:
             logger.error(f"API error on attempt {attempt + 1}: {error}")
+            
+            # Handle specific error types
+            error_str = str(error).lower()
+            if "timeout" in error_str or "connection" in error_str:
+                if attempt < max_retries - 1:
+                    logger.info("Network timeout, retrying with backoff...")
+                    continue
+            elif "rate limit" in error_str or "quota" in error_str:
+                logger.warning("Rate limit or quota exceeded")
+                return generate_fallback_answer(transcript, short_answer, position)
+            elif "invalid" in error_str and "model" in error_str:
+                logger.warning(f"Invalid model {model}, switching to default")
+                model = DEFAULT_MODEL
+                if attempt < max_retries - 1:
+                    continue
+                    
             if attempt == max_retries - 1:
-                # Final fallback
                 return generate_fallback_answer(transcript, short_answer, position)
             continue
     
@@ -218,3 +280,61 @@ def generate_fallback_answer(transcript: str, short_answer: bool, position: str)
             return f"I approach this by focusing on best practices, clear communication, and continuous improvement in my {position} work."
         else:
             return f"My approach involves careful analysis, strategic planning, and collaborative execution. As a {position}, I prioritize understanding requirements thoroughly, considering multiple solutions, and implementing the most effective approach. I believe in clear communication, regular feedback, and continuous improvement to ensure successful outcomes."
+
+def get_fallback_question(error_type: str) -> str:
+    """
+    Get appropriate fallback question based on error type.
+    
+    Args:
+        error_type (str): Type of error that occurred.
+        
+    Returns:
+        str: Appropriate fallback question.
+    """
+    questions_by_type = {
+        "api_unavailable": "Tell me about your experience with the technologies relevant to this position.",
+        "file_too_large": "Describe a challenging project you worked on and your role in it.",
+        "empty_transcription": "What are your key strengths and how do they apply to this role?",
+        "network_error": "How do you approach learning new technologies and staying current?",
+        "rate_limit": "Tell me about a time you had to solve a difficult technical problem.",
+        "api_error": "What motivates you in your career and what are your goals?",
+        "unknown_error": "Describe your experience working in teams and your collaboration style."
+    }
+    
+    return questions_by_type.get(error_type, "Tell me about yourself and your background.")
+
+def validate_network_connectivity() -> bool:
+    """
+    Check if network connectivity is available for API calls.
+    
+    Returns:
+        bool: True if network appears to be available.
+    """
+    try:
+        import socket
+        socket.create_connection(("api.openai.com", 443), timeout=5)
+        return True
+    except Exception:
+        return False
+
+def get_api_status() -> Dict[str, Any]:
+    """
+    Get status of API configuration and connectivity.
+    
+    Returns:
+        Dict containing API status information.
+    """
+    status = {
+        "api_key_configured": bool(os.getenv('OPENAI_API_KEY')),
+        "client_initialized": client is not None,
+        "network_available": validate_network_connectivity(),
+        "ready": False
+    }
+    
+    status["ready"] = all([
+        status["api_key_configured"],
+        status["client_initialized"],
+        status["network_available"]
+    ])
+    
+    return status
