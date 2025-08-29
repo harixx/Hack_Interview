@@ -11,7 +11,7 @@ localPort = 5000
 externalPort = 5000
 
 [workflows]
-runButton = "Project"
+runButton = "Streamlit Web App"
 
 [[workflows.workflow]]
 name = "Project"
@@ -32,3 +32,15 @@ args = "python main.py"
 
 [workflows.workflow.metadata]
 outputType = "console"
+
+[[workflows.workflow]]
+name = "Streamlit Web App"
+author = 47015627
+mode = "sequential"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "streamlit run streamlit_app.py --server.address 0.0.0.0 --server.port 5000 --server.headless true --server.enableCORS=false --server.enableWebsocketCompression=false"
+
+[deployment]
+run = ["sh", "-c", "streamlit run streamlit_app.py --server.address 0.0.0.0 --server.port 5000 --server.headless true --server.enableCORS=false --server.enableWebsocketCompression=false"]
