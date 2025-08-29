@@ -6,6 +6,10 @@ expertMode = true
 channel = "stable-25_05"
 packages = ["libsndfile", "portaudio"]
 
+[[ports]]
+localPort = 5000
+externalPort = 80
+
 [workflows]
 runButton = "Project"
 
