@@ -19,7 +19,7 @@ def create_button(
     key: str,
     tooltip: str,
     text: str = "",
-    image_data: str = None,
+    image_data: Optional[Union[str, bytes]] = None,
     subsample: int = 1,
     standard: bool = False,
 ) -> sg.Button:
@@ -60,7 +60,7 @@ def create_text_area(
     text: str = "",
     size: Optional[Tuple[int, int]] = None,
     key: str = "",
-    text_color: str = None,
+    text_color: Optional[str] = None,
 ) -> sg.Text:
     """
     Create a text area element with the given parameters.
@@ -193,7 +193,7 @@ def build_layout() -> (
     instructions: sg.Text = create_text_area(
         size=(int(APPLICATION_WIDTH * 0.7), 2),
         key="-INSTRUCTIONS-",
-        text="Press 'R' to start recording\nPress 'A' to transcribe the recording and provide answers",
+        text="🎤 Press 'R' or click Record button to start/stop recording\n🔍 Press 'A' or click Analyze to process audio and generate answers\n⚙️ Configure model and position above before starting",
     )
 
     model = sg.Combo(
